@@ -54,6 +54,15 @@ dash dash_single -map 0:v -map 0:a -c copy -single_file 1
 dash dash_multi  -map 0:v -map 0:v -map 0:a -c:v libx264 -preset veryfast -g 50 -keyint_min 50 -sc_threshold 0 \
   -s:v:0 640x360 -b:v:0 800k -s:v:1 320x180 -b:v:1 200k -c:a aac -b:a 64k -use_template 1 -use_timeline 1
 
+if ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libvpx-vp9 && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libopus; then
+  echo "• WebM (VP9 + Opus) for the MediaSource capture tests"
+  mkdir -p mse_webm
+  ff -i src.mp4 -an -c:v libvpx-vp9 -b:v 300k -deadline realtime -cpu-used 8 -g 50 -f webm -dash 1 mse_webm/video.webm
+  ff -i src.mp4 -vn -c:a libopus -b:a 48k -f webm -dash 1 mse_webm/audio.webm
+else
+  echo "• (no libvpx/libopus in this ffmpeg: skipping the WebM fixtures – those capture tests are skipped)"
+fi
+
 echo "• hand-written playlists: DRM, live, broken, empty, slow, segments that are web pages"
 cat > drm.m3u8 <<'M'
 #EXTM3U
