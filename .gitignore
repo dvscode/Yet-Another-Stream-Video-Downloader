@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.dev-profile/
+test/.out/
+test/fixtures/media/
+*.log
+.DS_Store

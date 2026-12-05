@@ -1,0 +1,17 @@
+{
+  "name": "yet-another-stream-video-downloader",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome (Manifest V3) extension that finds the videos on a page and saves them: direct files, HLS and DASH.",
+  "type": "module",
+  "engines": { "node": ">=20.11" },
+  "scripts": {
+    "setup": "make setup",
+    "test": "make test",
+    "dev": "make dev"
+  },
+  "repository": { "type": "git", "url": "git+https://github.com/dvscode/Yet-Another-Stream-Video-Downloader.git" },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}
