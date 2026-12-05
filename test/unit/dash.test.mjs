@@ -5,7 +5,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseXml, decodeEntities } from '../../lib/xml.js';
 import { parseMpd, buildTrack, summarize, expandTemplate, parseDuration } from '../../lib/dash.js';
-import { mergeFmp4 } from '../../lib/fmp4.js';
+import '../../lib/fmp4.js';
+const { mergeFmp4 } = globalThis.StreamSaverFmp4;
 
 import os from 'node:os';
 const ROOT = path.join(import.meta.dirname, '..', 'fixtures', 'media', 'protected');

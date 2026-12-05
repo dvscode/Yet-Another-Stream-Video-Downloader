@@ -7,9 +7,11 @@
 // the service worker with messages.
 
 import { buildTrack, parseMpd } from './lib/dash.js';
-import { mergeFmp4 } from './lib/fmp4.js';
+import './lib/fmp4.js'; // publishes globalThis.StreamSaverFmp4 (a plain script, shared with the content scripts)
 import { ivFor, parsePlaylist, pickBestVariant } from './lib/hls.js';
 import { notMediaKind, notMediaMessage } from './lib/sniff.js';
+
+const { mergeFmp4 } = globalThis.StreamSaverFmp4;
 
 const CONCURRENCY = 6;
 const AHEAD = CONCURRENCY * 3; // how far fetching may run ahead of in-order processing
