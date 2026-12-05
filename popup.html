@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="green">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stream Saver</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <div class="titlebar">
+        <span class="logo" aria-hidden="true">▶</span>
+        <h1><span class="type" style="--n: 12">STREAM SAVER</span></h1>
+        <span id="ver" class="ver"></span>
+        <span id="count" class="pill" hidden></span>
+        <button id="rescan" class="icon-btn" title="Rescan this page">↻</button>
+      </div>
+      <div class="prompt" aria-live="polite">
+        <span class="ps">READY.</span> <span id="status"></span><span class="cursor" aria-hidden="true"></span>
+      </div>
+    </header>
+
+    <main id="list"></main>
+
+    <section id="jobs-section" hidden>
+      <div class="section-head">
+        <h2>Downloads</h2>
+        <button id="clear" class="link-btn">Clear finished</button>
+      </div>
+      <div id="jobs"></div>
+    </section>
+
+    <footer>
+      <label title="HLS streams are made of MPEG-TS segments. Convert them to a regular MP4 instead of saving a .ts file.">
+        <input type="checkbox" id="convert" /> Convert HLS to MP4
+      </label>
+      <label title="Direct files smaller than this are probably ads or trackers.">
+        Hide files under <input type="number" id="minsize" min="0" step="10" /> KB
+      </label>
+      <span class="look">
+        <button id="theme" class="link-btn" title="Change the phosphor colour"></button>
+        <button id="crt" class="link-btn" title="Scanlines, glow and flicker"></button>
+      </span>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
