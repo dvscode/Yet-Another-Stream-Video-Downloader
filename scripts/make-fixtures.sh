@@ -15,7 +15,7 @@ done
 ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 || { echo "this ffmpeg has no libx264 encoder" >&2; exit 1; }
 
 rm -rf "$OUT"
-mkdir -p "$OUT/protected"/{ts,enc,fmp4,q360,q180,slow}
+mkdir -p "$OUT/protected"/{ts,enc,fmp4,q360,q180,slow,hls_html}
 cd "$OUT/protected"
 ff() { ffmpeg -v error -y "$@"; }
 
@@ -54,7 +54,7 @@ dash dash_single -map 0:v -map 0:a -c copy -single_file 1
 dash dash_multi  -map 0:v -map 0:v -map 0:a -c:v libx264 -preset veryfast -g 50 -keyint_min 50 -sc_threshold 0 \
   -s:v:0 640x360 -b:v:0 800k -s:v:1 320x180 -b:v:1 200k -c:a aac -b:a 64k -use_template 1 -use_timeline 1
 
-echo "• hand-written playlists: DRM, live, broken, empty, slow"
+echo "• hand-written playlists: DRM, live, broken, empty, slow, segments that are web pages"
 cat > drm.m3u8 <<'M'
 #EXTM3U
 #EXT-X-VERSION:5
@@ -84,6 +84,17 @@ cat > broken.m3u8 <<'M'
 ts/seg000.ts
 #EXTINF:2.0,
 ts/gone.ts
+#EXT-X-ENDLIST
+M
+cat > hls_html/index.m3u8 <<'M'
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:2
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXTINF:2.0,
+seg0.ts
+#EXTINF:2.0,
+seg1.ts
 #EXT-X-ENDLIST
 M
 cp ts/index.m3u8 slow/index.m3u8   # the test server answers /protected/slow/*.ts from ts/ after a delay

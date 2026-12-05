@@ -18,6 +18,7 @@ import {
 } from './lib/util.js';
 import { parseMpd, summarize } from './lib/dash.js';
 import { parsePlaylist } from './lib/hls.js';
+import { isNotMediaMime, notMediaKind } from './lib/sniff.js';
 
 const MAX_ITEMS_PER_TAB = 60;
 const tabKey = (tabId) => `tab:${tabId}`;
@@ -52,10 +53,12 @@ function mutateItems(tabId, fn) {
 
 async function refreshBadge(tabId, items) {
   const settings = await getSettings();
-  const n = visibleItems(items, settings).filter((i) => i.kind !== 'blob').length;
+  const visible = visibleItems(items, settings);
+  const n = visible.filter((i) => i.kind !== 'blob').length;
+  const playerOnly = !n && visible.some((i) => i.kind === 'blob'); // a MediaSource player we can't read a URL from
   try {
-    await chrome.action.setBadgeText({ tabId, text: n ? String(n) : '' });
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#3dff7a' }); // phosphor green, like the popup
+    await chrome.action.setBadgeText({ tabId, text: n ? String(n) : playerOnly ? '?' : '' });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: n ? '#3dff7a' : '#ffd23f' }); // phosphor green / amber, like the popup
     await chrome.action.setBadgeTextColor?.({ tabId, color: '#03120a' });
   } catch {
     /* tab gone */
@@ -247,11 +250,30 @@ function releaseRule(referer) {
 // Probing (quality list, duration, DRM check) for HLS and DASH – lazily, when the popup opens
 // ---------------------------------------------------------------------------
 
+/**
+ * A direct file whose type we never saw on the wire (a <video src> the network hook missed): ask the
+ * server for its first bytes, so we can show size/type and drop "videos" that are really web pages.
+ */
+async function probeFile(url) {
+  const ac = new AbortController();
+  try {
+    const res = await fetch(url, { credentials: 'include', cache: 'no-store', headers: { Range: 'bytes=0-1023' }, signal: ac.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const reader = res.body.getReader();
+    const { value } = await reader.read(); // first chunk only – never pull a whole video just to look at it
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim();
+    const total = /\/(\d+)\s*$/.exec(res.headers.get('content-range') || '')?.[1] || (res.status === 200 ? res.headers.get('content-length') : 0);
+    return { status: 'ok', type: 'file', contentType, size: +total || 0, notMedia: notMediaKind(value || new Uint8Array(0), contentType) };
+  } finally {
+    ac.abort();
+  }
+}
+
 async function probe(tabId, itemId) {
   let item;
   await mutateItems(tabId, (items) => {
     item = items.find((i) => i.id === itemId);
-    if (!item || (item.kind !== 'hls' && item.kind !== 'dash') || item.probe) return false; // unknown or already probed
+    if (!item || !['hls', 'dash', 'file'].includes(item.kind) || item.probe) return false; // unknown or already probed
     item.probe = { status: 'loading' };
   });
   if (!item?.probe) return;
@@ -259,26 +281,7 @@ async function probe(tabId, itemId) {
   let result;
   await acquireRule(item.referer);
   try {
-    const res = await fetch(item.url, { credentials: 'include', cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const text = await res.text();
-    if (item.kind === 'dash') {
-      result = summarize(parseMpd(text, res.url || item.url));
-    } else {
-      const pl = parsePlaylist(text, item.url);
-      result =
-        pl.type === 'master'
-          ? { status: 'ok', type: 'master', variants: pl.variants }
-          : {
-              status: 'ok',
-              type: 'media',
-              duration: pl.duration,
-              segments: pl.segments.length,
-              live: pl.live,
-              encrypted: pl.encrypted,
-              drm: pl.drm,
-            };
-    }
+    result = item.kind === 'file' ? await probeFile(item.url) : await probeManifest(item);
   } catch (e) {
     result = { status: 'error', error: String(e.message || e) };
   } finally {
@@ -288,7 +291,23 @@ async function probe(tabId, itemId) {
     const it = items.find((i) => i.id === itemId);
     if (!it) return false;
     it.probe = result;
+    // what the probe learned about a file is worth keeping on the item itself
+    if (result.type === 'file') {
+      if (result.size) it.size = result.size;
+      if (result.contentType) it.contentType = result.contentType;
+    }
   });
+}
+
+async function probeManifest(item) {
+  const res = await fetch(item.url, { credentials: 'include', cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  if (item.kind === 'dash') return summarize(parseMpd(text, res.url || item.url));
+  const pl = parsePlaylist(text, item.url);
+  return pl.type === 'master'
+    ? { status: 'ok', type: 'master', variants: pl.variants }
+    : { status: 'ok', type: 'media', duration: pl.duration, segments: pl.segments.length, live: pl.live, encrypted: pl.encrypted, drm: pl.drm };
 }
 
 // ---------------------------------------------------------------------------
@@ -336,8 +355,17 @@ function recompute(job) {
 const AUTH_ERRORS = new Set(['SERVER_FORBIDDEN', 'SERVER_UNAUTHORIZED']);
 const usesOffscreen = (job) => job.kind === 'hls' || job.kind === 'dash' || job.fallback;
 
-function shouldFallback(job, file) {
-  return job.kind === 'file' && !job.fallback && file.state === 'interrupted' && AUTH_ERRORS.has(file.error);
+function shouldFallback(job, file, mime = '') {
+  if (job.kind !== 'file' || job.fallback) return false;
+  if (isNotMediaMime(mime)) return true; // the browser got a web page / error text, not media (soft-failing servers answer 200)
+  return file.state === 'interrupted' && AUTH_ERRORS.has(file.error);
+}
+
+/** Stop a browser download, delete whatever it wrote and forget it (used when it turned out not to be a video). */
+async function discardDownload(id) {
+  await chrome.downloads.cancel(id).catch(() => {});
+  await chrome.downloads.removeFile(id).catch(() => {});
+  await chrome.downloads.erase({ id }).catch(() => {});
 }
 
 function switchToFetch(job) {
@@ -368,7 +396,7 @@ async function trackDownload(jobId, downloadId, name, blobUrl) {
     const [d] = await chrome.downloads.search({ id: downloadId });
     const file = { name, downloadId, blobUrl: blobUrl || null, state: d?.state || 'in_progress', error: d?.error };
     j.files.push(file);
-    if (shouldFallback(j, file)) {
+    if (shouldFallback(j, file, d?.mime)) {
       switchToFetch(j);
       fallback = true;
     } else {
@@ -376,7 +404,7 @@ async function trackDownload(jobId, downloadId, name, blobUrl) {
     }
   });
   if (fallback) {
-    chrome.downloads.erase({ id: downloadId }).catch(() => {});
+    await discardDownload(downloadId);
     await startFetchFallback(job);
   } else if (job && !ACTIVE.has(job.status)) {
     await finishJob(job);
@@ -401,9 +429,11 @@ async function finishJob(job) {
 }
 
 chrome.downloads.onChanged.addListener(async (delta) => {
-  if (!delta.state && !delta.error) return;
+  if (!delta.state && !delta.error && !delta.mime) return;
   const owner = (await allJobs()).find((j) => j.files.some((f) => f.downloadId === delta.id));
   if (!owner) return;
+  // The content type may arrive in a different event than the state change; ask the browser.
+  const mime = owner.kind === 'file' && !owner.fallback ? (await chrome.downloads.search({ id: delta.id }))[0]?.mime : '';
   let revoke = null;
   let fallback = false;
   const wasActive = ACTIVE.has(owner.status);
@@ -415,7 +445,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       revoke = f.blobUrl;
       f.blobUrl = null;
     }
-    if (shouldFallback(j, f)) {
+    if (shouldFallback(j, f, mime)) {
       switchToFetch(j);
       fallback = true;
     } else {
@@ -424,7 +454,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   });
   if (revoke) toOffscreen({ type: 'revoke', blobUrl: revoke });
   if (fallback) {
-    chrome.downloads.erase({ id: delta.id }).catch(() => {});
+    await discardDownload(delta.id);
     await startFetchFallback(job);
   } else if (job && wasActive && !ACTIVE.has(job.status)) {
     await finishJob(job);

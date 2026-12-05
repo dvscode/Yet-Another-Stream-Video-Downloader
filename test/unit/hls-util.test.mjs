@@ -72,5 +72,8 @@ const items = [
   { id: 6, kind: 'blob', url: 'blob:x', detectedAt: 0 },
 ];
 assert.deepEqual(visibleItems(items, { minSizeKB: 50 }).map(i => i.id), [2, 3, 6]);
+// a "file" the server answers with a web page is hidden once probed
+assert.deepEqual(visibleItems([{ id: 7, kind: 'file', url: 'p', sources: ['dom'], probe: { status: 'ok', notMedia: 'page' }, detectedAt: 1 },
+  { id: 8, kind: 'file', url: 'q', sources: ['dom'], probe: { status: 'ok', notMedia: null }, detectedAt: 2 }], { minSizeKB: 0 }).map(i => i.id), [8]);
 assert.equal(ytdlpCommand({ url: "https://a/it's.m3u8", referer: 'https://p/' }), `yt-dlp --referer 'https://p/' 'https://a/it'\\''s.m3u8'`);
 console.log('unit tests passed');

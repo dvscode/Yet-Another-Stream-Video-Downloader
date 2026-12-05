@@ -9,6 +9,7 @@
 import { buildTrack, parseMpd } from './lib/dash.js';
 import { mergeFmp4 } from './lib/fmp4.js';
 import { ivFor, parsePlaylist, pickBestVariant } from './lib/hls.js';
+import { notMediaKind, notMediaMessage } from './lib/sniff.js';
 
 const CONCURRENCY = 6;
 const AHEAD = CONCURRENCY * 3; // how far fetching may run ahead of in-order processing
@@ -54,16 +55,28 @@ function runFileJob({ jobId, url, filename }) {
   return tracked(jobId, { unit: 'bytes' }, async (ctx) => {
     const res = await fetchRetry(url, ctx);
     const type = (res.headers.get('content-type') || 'video/mp4').split(';')[0];
-    if (type.startsWith('text/')) throw new Error('The server returned a web page instead of a video.');
     ctx.total = +res.headers.get('content-length') || 0;
+    const refused = (head) => {
+      const kind = notMediaKind(head, type);
+      return kind && new Error(notMediaMessage(kind, { status: res.status, redirectedTo: redirectedHost(res, url) }));
+    };
 
     const parts = [];
     let pending = [];
     let pendingSize = 0;
     const reader = res.body.getReader();
+    let first = true;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (first) {
+        first = false;
+        const bad = refused(value); // a 200 with a web page / JSON error in it: do not save that as a video
+        if (bad) {
+          reader.cancel().catch(() => {});
+          throw bad;
+        }
+      }
       pending.push(value);
       pendingSize += value.length;
       ctx.done += value.length;
@@ -184,6 +197,17 @@ class HttpError extends Error {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Host the request ended up at when it was redirected to another host/page, else ''. */
+function redirectedHost(res, requested) {
+  if (!res.redirected) return '';
+  try {
+    const to = new URL(res.url);
+    return to.host !== new URL(requested).host ? to.host : to.pathname.slice(-40);
+  } catch {
+    return '';
+  }
+}
+
 async function fetchRetry(url, ctx, range = null, tries = 4) {
   let last;
   for (let attempt = 0; attempt < tries; attempt++) {
@@ -245,6 +269,8 @@ async function decrypt(buffer, key, seq, ctx) {
 async function fetchPart({ url, range, key, seq }, ctx) {
   const res = await fetchRetry(url, ctx, range);
   let blob = await res.blob();
+  const bad = notMediaKind(new Uint8Array(await blob.slice(0, 512).arrayBuffer()), res.headers.get('content-type') || '');
+  if (bad) throw new Error(notMediaMessage(bad, { status: res.status, redirectedTo: redirectedHost(res, url) }));
   // A server that ignores Range answers 200 with the whole file.
   if (range && res.status === 200 && blob.size > range.len) blob = blob.slice(range.off, range.off + range.len);
   ctx.bytes += blob.size;

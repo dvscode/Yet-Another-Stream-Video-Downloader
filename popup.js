@@ -206,12 +206,15 @@ function actionsFor(item) {
       h(
         'div',
         { class: 'note' },
-        'This player streams through MediaSource, so there is no file to fetch from here. If its HLS/MP4 source was detected, it is listed above.',
+        'A player was found, but it feeds the video through MediaSource and no stream address has been seen. Press play and rescan (↻): an HLS/DASH/MP4 entry usually appears above. Streams that are signed or wrapped per request can\'t be saved from the network.',
       ),
     );
+    // Nothing to fetch ourselves – but a page-level tool may understand the site.
+    if (/^https?:/i.test(tab?.url || '')) tools.splice(0, tools.length, copyButton(`page:${id}`, 'yt-dlp (page)', ytdlpCommand({ url: tab.url })));
+    else tools.length = 0;
   }
 
-  return { button, tools: item.kind === 'blob' ? [] : tools, notes };
+  return { button, tools, notes };
 }
 
 /** @param {number|null} enterIndex position in the list for the wipe-in animation; null = no animation */
@@ -352,7 +355,9 @@ async function render() {
 
   // The popup is the only place that needs variant lists, so probe lazily.
   for (const it of items) {
-    if ((it.kind === 'hls' || it.kind === 'dash') && !it.probe && !probing.has(it.id)) {
+    // Playlists/manifests: variants, duration, DRM. Direct files only when we never saw their type on the wire.
+    const needsProbe = it.kind === 'hls' || it.kind === 'dash' || (it.kind === 'file' && !it.contentType);
+    if (needsProbe && !it.probe && !probing.has(it.id)) {
       probing.add(it.id);
       call({ type: 'probe', tabId, itemId: it.id }).catch(() => {});
     }

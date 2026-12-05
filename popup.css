@@ -120,7 +120,8 @@ main::-webkit-scrollbar-track { background: transparent; }
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .card:hover { border-color: var(--fg); box-shadow: 0 0 10px color-mix(in srgb, var(--fg) 25%, transparent); }
-.card.dim { opacity: 0.7; }
+.card.dim { opacity: 0.9; }
+.card.dim .note { color: var(--fg); }
 /* new cards are wiped in from the left, one scan at a time */
 .card.enter { animation: wipe 0.45s steps(12) both; animation-delay: calc(var(--i, 0) * 110ms); }
 @keyframes wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }

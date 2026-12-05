@@ -25,7 +25,7 @@ const freePort = () =>
     });
   });
 
-async function launch({ headed = false } = {}) {
+async function launch({ headed = false, args = [] } = {}) {
   fs.rmSync(DL, { recursive: true, force: true });
   fs.mkdirSync(DL, { recursive: true });
   fs.mkdirSync(SHOTS, { recursive: true });
@@ -45,6 +45,7 @@ async function launch({ headed = false } = {}) {
       '--disable-component-extensions-with-background-pages', // Chrome's built-in extensions would confuse the SW lookup
       '--use-mock-keychain', '--password-store=basic', // no macOS keychain prompt / hang
       '--no-first-run', '--no-default-browser-check', '--disable-search-engine-choice-screen',
+      ...args,
       'about:blank',
     ],
     { stdio: 'ignore' },
