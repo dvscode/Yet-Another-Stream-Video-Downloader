@@ -64,10 +64,10 @@ check: ## Validate the manifest and syntax-check every JS file
 
 test: check test-unit test-e2e ## Everything that runs offline: checks, unit tests, browser tests
 
-test-unit: node_modules/.stamp $(FIXTURES)/.stamp ## Parsers, classification and the fMP4 merger (no browser)
+test-unit: node_modules/.stamp $(FIXTURES)/.stamp ## Parsers, classification, the fMP4 merger and the MediaSource recorder (no browser)
 	@for f in test/unit/*.test.mjs; do printf '\n\033[32m▶ %s\033[0m\n' "$$f"; node "$$f" || exit 1; done
 
-test-e2e: chrome $(FIXTURES)/.stamp ## Real Chrome + the extension + a local server (downloads, edge cases, DASH, popup look)
+test-e2e: chrome $(FIXTURES)/.stamp ## Real Chrome + the extension + a local server (downloads, edge cases, DASH, capture, popup look)
 	@node test/e2e/run.cjs
 
 test-net: chrome $(FIXTURES)/.stamp ## Download real public HLS/DASH streams from the internet (needs network)
@@ -88,7 +88,7 @@ icons: chrome ## Re-render icons/*.png
 
 pack: check ## Zip the extension into dist/ (for sharing or the Chrome Web Store)
 	@mkdir -p dist && rm -f dist/stream-saver-$(VERSION).zip
-	@zip -qr dist/stream-saver-$(VERSION).zip manifest.json background.js content.js offscreen.html offscreen.js popup.html popup.css popup.js icons lib -x '*.DS_Store'
+	@zip -qr dist/stream-saver-$(VERSION).zip manifest.json background.js content.js capture-hook.js capture-relay.js offscreen.html offscreen.js popup.html popup.css popup.js icons lib -x '*.DS_Store'
 	@echo "✔ dist/stream-saver-$(VERSION).zip ($$(du -h dist/stream-saver-$(VERSION).zip | cut -f1))"
 
 clean: ## Remove build output, test output and the dev profile

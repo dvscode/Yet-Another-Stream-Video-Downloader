@@ -14,6 +14,17 @@ for (const cs of manifest.content_scripts || []) for (const f of cs.js || []) ex
 exists(manifest.action?.default_popup, 'action.default_popup');
 for (const f of Object.values({ ...manifest.icons, ...manifest.action?.default_icon })) exists(f, 'icon');
 
+// Scripts registered at run time (capture, see background.js) and the libraries they load must be plain classic
+// scripts: a stray import/export would only fail inside web pages, never in `node --check`.
+const vm = require('vm');
+const CLASSIC = ['capture-hook.js', 'capture-relay.js', 'lib/fmp4.js', 'lib/capture.js'];
+for (const rel of CLASSIC) {
+  exists(rel, 'registered content script / its library');
+  if (!fs.existsSync(path.join(ROOT, rel))) continue;
+  try { new vm.Script(fs.readFileSync(path.join(ROOT, rel), 'utf8'), { filename: rel }); }
+  catch (e) { problems.push(`${rel} must be a classic script (no import/export): ${e.message}`); }
+}
+
 const pages = [manifest.action?.default_popup, 'offscreen.html'].filter(Boolean);
 for (const page of pages) {
   const html = fs.readFileSync(path.join(ROOT, page), 'utf8');

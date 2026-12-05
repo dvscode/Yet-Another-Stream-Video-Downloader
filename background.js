@@ -388,13 +388,13 @@ async function startFetchFallback(job) {
   }
 }
 
-async function trackDownload(jobId, downloadId, name, blobUrl) {
+async function trackDownload(jobId, downloadId, name, blobUrl, extra = {}) {
   // Look the download up *after* it is registered on the job: it may already be finished
   // and its onChanged event would have found no owner.
   let fallback = false;
   const job = await updateJob(jobId, async (j) => {
     const [d] = await chrome.downloads.search({ id: downloadId });
-    const file = { name, downloadId, blobUrl: blobUrl || null, state: d?.state || 'in_progress', error: d?.error };
+    const file = { name, downloadId, blobUrl: blobUrl || null, state: d?.state || 'in_progress', error: d?.error, ...extra };
     j.files.push(file);
     if (shouldFallback(j, file, d?.mime)) {
       switchToFetch(j);
@@ -435,6 +435,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   // The content type may arrive in a different event than the state change; ask the browser.
   const mime = owner.kind === 'file' && !owner.fallback ? (await chrome.downloads.search({ id: delta.id }))[0]?.mime : '';
   let revoke = null;
+  let pageRevoke = null;
   let fallback = false;
   const wasActive = ACTIVE.has(owner.status);
   const job = await updateJob(owner.id, (j) => {
@@ -445,6 +446,10 @@ chrome.downloads.onChanged.addListener(async (delta) => {
       revoke = f.blobUrl;
       f.blobUrl = null;
     }
+    if ((f.state === 'complete' || f.state === 'interrupted') && f.pageUrl) {
+      pageRevoke = { page: f.page, url: f.pageUrl }; // a captured recording: its blob: URL lives in the page
+      f.pageUrl = null;
+    }
     if (shouldFallback(j, f, mime)) {
       switchToFetch(j);
       fallback = true;
@@ -453,6 +458,7 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     }
   });
   if (revoke) toOffscreen({ type: 'revoke', blobUrl: revoke });
+  if (pageRevoke) revokeInPage(pageRevoke.page, pageRevoke.url);
   if (fallback) {
     await discardDownload(delta.id);
     await startFetchFallback(job);
@@ -482,6 +488,22 @@ async function startDownload({ tabId, itemId, variantIndex = 0, audioIndex = 0 }
     handover: false,
     createdAt: Date.now(),
   };
+
+  if (item.kind === 'capture') {
+    const c = item.capture || {};
+    if (c.drm) throw new Error("This player's media is DRM-protected (encrypted), so it can't be saved.");
+    if (!c.seconds) throw new Error('Nothing has been recorded from this player yet – let it play for a moment.');
+    job.title = sanitizeFilename(pageTitle || hostOf(item.referer) || 'video');
+    job.progress = { phase: 'assembling' };
+    await saveJob(job);
+    try {
+      // The recording lives in the page (as blobs); it assembles the file there and sends back blob: URLs.
+      await chrome.tabs.sendMessage(tabId, { type: 'capture-save', jobId: job.id, ms: item.msId }, { frameId: item.frameId });
+    } catch {
+      await failJob(job.id, "The page can't be reached any more – reload it, let the video play and try again.");
+    }
+    return job.id;
+  }
 
   if (item.kind === 'file') {
     job.title = directFileName(item, pageTitle);
@@ -575,6 +597,72 @@ async function cancelJob(id) {
 }
 
 // ---------------------------------------------------------------------------
+// Capture: recordings of MediaSource players. The content script that holds the recording builds the
+// file(s) and gives us blob: URLs (of the page's origin); the browser's download manager can read those.
+// ---------------------------------------------------------------------------
+
+const revokeInPage = (page, url) =>
+  chrome.tabs.sendMessage(page.tabId, { type: 'capture-revoke', url }, { frameId: page.frameId }).catch(() => {});
+
+async function onCaptureFiles(msg, page) {
+  const job = (await chrome.storage.session.get(jobKey(msg.jobId)))[jobKey(msg.jobId)];
+  if (!job || job.status === 'canceled' || job.status === 'error') {
+    for (const f of msg.files) revokeInPage(page, f.url);
+    return;
+  }
+  try {
+    for (const f of msg.files) {
+      const name = `${job.title}${f.label ? ` (${f.label})` : ''}.${f.ext}`;
+      const downloadId = await chrome.downloads.download({ url: f.url, filename: name, conflictAction: 'uniquify' });
+      await trackDownload(job.id, downloadId, name, null, { page, pageUrl: f.url });
+    }
+    const updated = await updateJob(job.id, (j) => {
+      j.handover = true;
+      j.notes = msg.notes || [];
+      recompute(j);
+    });
+    if (updated && !ACTIVE.has(updated.status)) await finishJob(updated);
+  } catch (e) {
+    for (const f of msg.files) revokeInPage(page, f.url);
+    await failJob(job.id, e.message || String(e));
+  }
+}
+
+// Recording is opt-in (popup footer): the page-world hook and the relay are only registered while it is on,
+// so with it off nothing is injected and no page is touched. Pages need a reload after switching it on,
+// because the hook has to be there before the player starts.
+const CAPTURE_SCRIPTS = [
+  { id: 'capture-relay', js: ['lib/fmp4.js', 'lib/capture.js', 'capture-relay.js'], world: 'ISOLATED' },
+  { id: 'capture-hook', js: ['capture-hook.js'], world: 'MAIN' },
+].map((s) => ({ ...s, matches: ['http://*/*', 'https://*/*'], allFrames: true, runAt: 'document_start', persistAcrossSessions: true }));
+
+let captureSync = Promise.resolve();
+/** Makes the registered scripts match the setting. `refresh` re-registers them (after an update, so they run the new files). */
+function syncCapture(refresh = false) {
+  captureSync = captureSync
+    .then(async () => {
+      const { capture } = await getSettings();
+      const ids = CAPTURE_SCRIPTS.map((s) => s.id);
+      const have = await chrome.scripting.getRegisteredContentScripts({ ids });
+      if (capture && have.length === ids.length && !refresh) return;
+      if (have.length) await chrome.scripting.unregisterContentScripts({ ids: have.map((s) => s.id) });
+      if (!capture) return;
+      try {
+        // frames created from about:blank / srcdoc / blob: (some players live in them) need the origin fallback
+        await chrome.scripting.registerContentScripts(CAPTURE_SCRIPTS.map((s) => ({ ...s, matchOriginAsFallback: true })));
+      } catch {
+        await chrome.scripting.registerContentScripts(CAPTURE_SCRIPTS);
+      }
+    })
+    .catch((e) => console.warn('capture scripts:', e));
+  return captureSync;
+}
+syncCapture();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.settings && !!changes.settings.oldValue?.capture !== !!changes.settings.newValue?.capture) syncCapture();
+});
+
+// ---------------------------------------------------------------------------
 // Offscreen document
 // ---------------------------------------------------------------------------
 
@@ -630,6 +718,30 @@ const handlers = {
       await chrome.storage.session.remove(finished.map((j) => jobKey(j.id)));
     }),
 
+  // capture relay (content script of the page that holds the recording)
+  'capture-status': (msg, sender) => {
+    const tabId = sender.tab?.id;
+    if (tabId == null || tabId < 0 || !msg.status) return;
+    return recordItem(tabId, {
+      id: `capture:${sender.frameId}:${msg.ms}`,
+      kind: 'capture',
+      url: msg.status.url || '',
+      frameId: sender.frameId,
+      msId: msg.ms,
+      capture: msg.status,
+      referer: sender.url || '',
+      sources: ['capture'],
+    });
+  },
+  'capture-progress': (msg) =>
+    updateJob(msg.jobId, (j) => {
+      if (j.status === 'canceled' || j.status === 'error') return;
+      j.status = 'downloading';
+      j.progress = { phase: msg.phase };
+    }),
+  'capture-error': (msg) => failJob(msg.jobId, msg.error),
+  'capture-files': (msg, sender) => onCaptureFiles(msg, { tabId: sender.tab?.id, frameId: sender.frameId }),
+
   // offscreen document
   progress: (msg) =>
     updateJob(msg.jobId, (j) => {
@@ -684,6 +796,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // ---------------------------------------------------------------------------
 
 chrome.runtime.onInstalled.addListener(async () => {
+  syncCapture(true);
   const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
   for (const t of tabs) {
     chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ['content.js'] }).catch(() => {});

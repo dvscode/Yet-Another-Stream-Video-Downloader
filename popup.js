@@ -17,14 +17,15 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------------------
 
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let look = { theme: 'green', crt: true };
+let look = { theme: 'green', crt: true, capture: false };
 
 function applyLook(s) {
-  look = { theme: THEMES.includes(s.theme) ? s.theme : 'green', crt: s.crt !== false };
+  look = { theme: THEMES.includes(s.theme) ? s.theme : 'green', crt: s.crt !== false, capture: !!s.capture };
   document.documentElement.dataset.theme = look.theme;
   document.documentElement.classList.toggle('no-crt', !look.crt);
   $('theme').textContent = `theme: ${look.theme}`;
   $('crt').textContent = `crt: ${look.crt ? 'on' : 'off'}`;
+  $('capture').textContent = `capture: ${look.capture ? 'on' : 'off'}`;
 }
 
 // Applied before anything else is awaited, so there is no flash of the default colours.
@@ -86,11 +87,11 @@ const call = (msg) =>
 // Items
 // ---------------------------------------------------------------------------
 
-const KIND_LABEL = { hls: 'HLS', file: 'FILE', dash: 'DASH', blob: 'BLOB' };
+const KIND_LABEL = { hls: 'HLS', file: 'FILE', dash: 'DASH', blob: 'BLOB', capture: 'REC' };
 
 function itemTitle(item) {
   if (item.kind === 'file') return basenameFromUrl(item.url) || tab?.title || 'video';
-  if (item.kind === 'blob') return tab?.title || 'Video player';
+  if (item.kind === 'blob' || item.kind === 'capture') return tab?.title || 'Video player';
   return tab?.title || hostOf(item.url);
 }
 
@@ -108,6 +109,14 @@ function shortUrl(url) {
 function itemMeta(item) {
   const probe = item.probe;
   const parts = [];
+  if (item.kind === 'capture') {
+    const c = item.capture || {};
+    const video = (c.tracks || []).find((t) => t.height);
+    if (video) parts.push(`${video.width}×${video.height}`);
+    if (c.seconds) parts.push(`${formatDuration(c.seconds)} recorded`);
+    if (c.bytes) parts.push(formatBytes(c.bytes));
+    return parts.join(' · ');
+  }
   if (item.width && item.height) parts.push(`${item.width}×${item.height}`);
   const duration = item.duration || (probe?.type === 'media' || probe?.type === 'dash' ? probe.duration : 0);
   if (duration) parts.push(formatDuration(duration));
@@ -129,7 +138,7 @@ function copyButton(id, label, text) {
 
 function actionsFor(item) {
   const id = item.id;
-  const dl = (extra = {}) =>
+  const dl = (extra = {}, label = 'Download') =>
     h(
       'button',
       {
@@ -145,7 +154,7 @@ function actionsFor(item) {
           }
         },
       },
-      'Download',
+      label,
     );
   const tools = [copyButton(`url:${id}`, 'Copy URL', item.url), copyButton(`ytdlp:${id}`, 'yt-dlp', ytdlpCommand(item))];
   const notes = [];
@@ -201,14 +210,37 @@ function actionsFor(item) {
       if (p.audio.length > 1) notes.push(picker('Audio', p.audio, selectedAudio));
       button = dl();
     }
+  } else if (item.kind === 'capture') {
+    const c = item.capture || {};
+    const parts = (c.tracks || [])
+      .filter((t) => t.seconds > 0)
+      .map((t) => `${t.kind === 'muxed' ? 'video+audio' : t.kind} ${formatDuration(t.seconds)}${t.height ? ` · ${t.height}p` : ''}`);
+    notes.push(
+      h(
+        'div',
+        { class: 'note' },
+        `Recorded from the player while it played: ${parts.join(' · ') || 'starting…'}${c.duration && !c.ended ? ` (the player reports ${formatDuration(c.duration)})` : ''}. Only the part that has been played or buffered is saved.`,
+      ),
+    );
+    if (c.drm) {
+      notes.push(h('div', { class: 'note err' }, "DRM-protected (encrypted) – can't be saved."));
+    } else {
+      if (c.capped) notes.push(h('div', { class: 'note warn' }, 'Recording stopped at its 2 GB limit.'));
+      if ((c.tracks || []).some((t) => t.gaps)) notes.push(h('div', { class: 'note warn' }, 'Parts were skipped or never loaded – the file will have gaps.'));
+      button = dl({}, 'Save recording');
+    }
+    tools.length = 0;
   } else if (item.kind === 'blob') {
     notes.push(
       h(
         'div',
         { class: 'note' },
-        'A player was found, but it feeds the video through MediaSource and no stream address has been seen. Press play and rescan (↻): an HLS/DASH/MP4 entry usually appears above. Streams that are signed or wrapped per request can\'t be saved from the network.',
+        look.capture
+          ? "Capture is on, but nothing has been recorded from this player. It has to be switched on before the player starts: reload the page and press play."
+          : "A player was found, but it feeds the video through MediaSource and no stream address has been seen. Press play and rescan (↻): an HLS/DASH/MP4 entry usually appears above. If none does, switch 'capture' on (bottom right) and reload the page: the extension can then record what the player plays and save it.",
       ),
     );
+    if (look.capture) button = h('button', { class: 'btn', onclick: () => chrome.tabs.reload(tabId) }, 'Reload page');
     // Nothing to fetch ourselves – but a page-level tool may understand the site.
     if (/^https?:/i.test(tab?.url || '')) tools.splice(0, tools.length, copyButton(`page:${id}`, 'yt-dlp (page)', ytdlpCommand({ url: tab.url })));
     else tools.length = 0;
@@ -297,14 +329,15 @@ function buildJobRow(job) {
     ),
     active || job.status === 'done' ? bar : null,
     text,
-    job.files?.length > 1 && job.status === 'done'
+    job.files?.length > 1 && job.status === 'done' && job.kind !== 'capture'
       ? h('div', { class: 'note' }, 'Video and audio were saved as separate files (the stream keeps them apart).')
       : null,
+    (job.notes || []).map((n) => h('div', { class: 'note' }, n)),
   );
   return { sig: jobSig(job), el, bar, fill: bar.firstChild, text };
 }
 
-const jobSig = (job) => `${job.status}|${job.files?.length || 0}|${job.error || ''}`;
+const jobSig = (job) => `${job.status}|${job.files?.length || 0}|${job.error || ''}|${job.notes?.length || 0}`;
 
 function syncJobRows(jobs) {
   const rows = jobs.map((job) => {
@@ -373,14 +406,18 @@ async function render() {
       ? `${real} stream${real === 1 ? '' : 's'} detected${running ? ` · ${running} download${running === 1 ? '' : 's'} running` : ''}`
       : items.length
         ? 'player found, no stream URL seen yet'
-        : 'no streams yet – press play on the page',
+        : look.capture
+          ? 'capture on – reload the page, then press play'
+          : 'no streams yet – press play on the page',
   );
 
   // Cards are cached by content signature so an open <select> isn't torn down by
   // unrelated updates (e.g. download progress). A card wipes in the first time its item
   // is seen; rebuilds after a probe finishes do not replay the animation.
   const cards = items.map((item, i) => {
-    const sig = JSON.stringify([item.url, item.probe, item.size, item.duration, item.width, item.height]);
+    const c = item.capture;
+    const recording = c && [Math.floor(c.seconds), c.tracks?.length, Math.round(c.bytes / 1e6), c.drm, c.capped, c.ended, c.tracks?.some((t) => t.gaps)];
+    const sig = JSON.stringify([item.url, item.probe, item.size, item.duration, item.width, item.height, recording, item.kind === 'blob' && look.capture]);
     let entry = cardCache.get(item.id);
     if (!entry || entry.sig !== sig) {
       entry = { sig, el: renderItem(item, seen.has(item.id) || reduceMotion ? null : i) };
@@ -443,6 +480,7 @@ $('convert').addEventListener('change', (e) => saveSettings({ convertMp4: e.targ
 $('minsize').addEventListener('change', (e) => saveSettings({ minSizeKB: Math.max(0, Number(e.target.value) || 0) }));
 $('theme').addEventListener('click', () => saveSettings({ theme: THEMES[(THEMES.indexOf(look.theme) + 1) % THEMES.length] }));
 $('crt').addEventListener('click', () => saveSettings({ crt: !look.crt }));
+$('capture').addEventListener('click', () => saveSettings({ capture: !look.capture }));
 $('clear').addEventListener('click', () => call({ type: 'clear-jobs' }));
 $('rescan').addEventListener('click', () => {
   if (tabId != null) chrome.tabs.sendMessage(tabId, { type: 'rescan' }).catch(() => {});

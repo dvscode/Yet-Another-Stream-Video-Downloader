@@ -133,6 +133,7 @@ main::-webkit-scrollbar-track { background: transparent; }
 .badge.file { color: #39ff7a; text-shadow: 0 0 6px rgba(57, 255, 122, 0.6); }
 .badge.dash { color: var(--mag); text-shadow: 0 0 6px color-mix(in srgb, var(--mag) 60%, transparent); }
 .badge.blob { color: var(--gray); text-shadow: none; }
+.badge.capture { color: var(--red); text-shadow: 0 0 6px rgba(255, 85, 85, 0.6); }
 .title { flex: 1; min-width: 0; color: var(--hi); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meta { margin-top: 2px; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note { font-size: 12px; color: var(--dim); margin-top: 6px; }

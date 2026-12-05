@@ -75,5 +75,8 @@ assert.deepEqual(visibleItems(items, { minSizeKB: 50 }).map(i => i.id), [2, 3, 6
 // a "file" the server answers with a web page is hidden once probed
 assert.deepEqual(visibleItems([{ id: 7, kind: 'file', url: 'p', sources: ['dom'], probe: { status: 'ok', notMedia: 'page' }, detectedAt: 1 },
   { id: 8, kind: 'file', url: 'q', sources: ['dom'], probe: { status: 'ok', notMedia: null }, detectedAt: 2 }], { minSizeKB: 0 }).map(i => i.id), [8]);
+// a MediaSource player that is being recorded is shown as the recording only; other blob players stay
+assert.deepEqual(visibleItems([{ id: 9, kind: 'blob', url: 'blob:player', detectedAt: 1 }, { id: 10, kind: 'blob', url: 'blob:other', detectedAt: 2 },
+  { id: 11, kind: 'capture', url: 'blob:player', capture: { seconds: 3 }, detectedAt: 3 }, { id: 12, kind: 'hls', url: 'h', detectedAt: 4 }], { minSizeKB: 0 }).map(i => i.id), [12, 11, 10]);
 assert.equal(ytdlpCommand({ url: "https://a/it's.m3u8", referer: 'https://p/' }), `yt-dlp --referer 'https://p/' 'https://a/it'\\''s.m3u8'`);
 console.log('unit tests passed');

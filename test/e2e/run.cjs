@@ -7,7 +7,7 @@ const net = require('net');
 const path = require('path');
 const { PORT } = require('./harness.cjs');
 
-const LOCAL = ['downloads', 'edge-cases', 'dash', 'not-video', 'look'];
+const LOCAL = ['downloads', 'edge-cases', 'dash', 'not-video', 'capture', 'look'];
 const NETWORK = ['net'];
 const args = process.argv.slice(2);
 const names = args.filter((a) => !a.startsWith('--'));

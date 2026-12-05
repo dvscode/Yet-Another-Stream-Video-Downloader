@@ -21,6 +21,55 @@ const PAGE = `<!doctype html><title>Test video page</title>
   fetch('/protected/src.mp4').then(r => r.blob()).then(b => { document.getElementById('v2').src = URL.createObjectURL(b); });
 </script>`;
 
+// A player that uses MediaSource: there is no file to fetch, only what it appends to its SourceBuffers.
+//   clean    every segment once, in order          messy    shuffled, repeated, init re-appended, a segment cut in pieces
+//   partial  only the first two segments           drm      the video track's sample entry is renamed to the encrypted kind
+//   webm     VP9 + Opus, appended in 40 kB pieces
+const MSE_PAGE = `<!doctype html><title>Player page</title><video id="v" muted controls width="320"></video><script>
+const mode = new URLSearchParams(location.search).get('mode') || 'clean';
+const get = (p) => fetch('/protected/' + p).then((r) => r.arrayBuffer());
+const pad = (i) => String(i).padStart(5, '0');
+const cat = (...a) => { const out = new Uint8Array(a.reduce((n, x) => n + x.byteLength, 0)); let o = 0; for (const x of a) { out.set(new Uint8Array(x), o); o += x.byteLength; } return out.buffer; };
+const ms = new MediaSource();
+document.getElementById('v').src = URL.createObjectURL(ms);
+const append = (sb, data) => new Promise((resolve) => {
+  const done = () => { sb.removeEventListener('updateend', done); sb.removeEventListener('error', done); resolve(); };
+  sb.addEventListener('updateend', done); sb.addEventListener('error', done);
+  try { sb.appendBuffer(data); } catch (e) { console.log('append failed', e.name); done(); }
+});
+ms.addEventListener('sourceopen', async () => {
+  try {
+    if (mode === 'webm') {
+      const vsb = ms.addSourceBuffer('video/webm; codecs="vp9"'), asb = ms.addSourceBuffer('audio/webm; codecs="opus"');
+      for (const [sb, file] of [[vsb, 'video'], [asb, 'audio']]) {
+        const all = await get('mse_webm/' + file + '.webm');
+        for (let o = 0; o < all.byteLength; o += 40000) await append(sb, all.slice(o, o + 40000));
+      }
+    } else {
+      const vsb = ms.addSourceBuffer('video/mp4; codecs="avc1.64001e"'), asb = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+      let vi = await get('dash_tl/init-stream0.m4s');
+      const ai = await get('dash_tl/init-stream1.m4s');
+      const vc = (i) => get('dash_tl/chunk-stream0-' + pad(i) + '.m4s'), ac = (i) => get('dash_tl/chunk-stream1-' + pad(i) + '.m4s');
+      if (mode === 'drm') { const b = new Uint8Array(vi); for (let i = 0; i + 4 < b.length; i++) if (String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]) === 'avc1') { b.set([101, 110, 99, 118], i); break; } }
+      if (mode === 'messy') {
+        await append(vsb, vi); await append(vsb, await vc(3)); await append(vsb, await vc(1));
+        vsb.abort();
+        await append(vsb, cat(vi, await vc(2))); await append(vsb, await vc(2));
+        const c4 = await vc(4);
+        await append(vsb, await vc(5)); await append(vsb, c4.slice(0, 300)); await append(vsb, c4.slice(300, 70000)); await append(vsb, c4.slice(70000)); await append(vsb, await vc(5));
+        await append(asb, cat(ai, await ac(6), await ac(1))); for (const i of [3, 2]) await append(asb, await ac(i));
+        await append(asb, cat(await ac(5), await ac(4))); await append(asb, await ac(4));
+      } else {
+        const n = mode === 'partial' ? 2 : 5;
+        await append(vsb, vi); for (let i = 1; i <= n; i++) await append(vsb, await vc(i));
+        await append(asb, ai); for (let i = 1; i <= (mode === 'partial' ? 2 : 6); i++) await append(asb, await ac(i));
+      }
+    }
+    if (mode !== 'partial') ms.endOfStream();
+  } catch (e) { console.log('player error', e.message); }
+  window.__mse = 'done';
+});</script>`;
+
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const entry = { path: url.pathname, range: req.headers.range || null, referer: req.headers.referer || null, origin: req.headers.origin || null };
@@ -55,6 +104,12 @@ http.createServer((req, res) => {
   if (url.pathname === '/blob-only.html') {         // a MediaSource-style player with nothing to fetch
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end('<!doctype html><title>Player page</title><video id="v" muted controls width="320"></video><script>document.getElementById("v").src = URL.createObjectURL(new Blob([new Uint8Array(2048)], { type: "video/mp4" }))</script>');
+    return done(200);
+  }
+
+  if (url.pathname === '/mse.html') {               // a MediaSource player, fed from the DASH/WebM fixtures; ?mode= decides how (test/e2e/capture.test.cjs)
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(MSE_PAGE);
     return done(200);
   }
 
